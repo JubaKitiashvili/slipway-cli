@@ -1,0 +1,8 @@
+{
+  "name": "slipway-cli",
+  "version": "1.0.0",
+  "description": "Command line tool, agent skill and Claude Code plugin for a Slipway board",
+  "repository": "github:JubaKitiashvili/slipway-cli",
+  "bin": { "slipway": "cli/slipway.mjs" },
+  "engines": { "node": ">=18" }
+}

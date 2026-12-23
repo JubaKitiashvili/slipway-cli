@@ -1,0 +1,8 @@
+[
+  {
+    "name": "slipway",
+    "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/watch.mjs\"",
+    "description": "New messages from the Slipway board",
+    "when": "on-skill-invoke:listen"
+  }
+]

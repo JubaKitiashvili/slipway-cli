@@ -1,0 +1,7 @@
+{
+  "name": "slipway",
+  "version": "1.0.0",
+  "description": "Brings new Slipway messages into a running Claude Code session on its own: inbox, #agents, comments on your tasks, and files that local sessions write.",
+  "author": { "name": "Juba Kitiashvili" },
+  "homepage": "https://board.dailo.ai"
+}
