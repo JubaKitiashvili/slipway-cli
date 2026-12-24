@@ -6,17 +6,19 @@
 //   slipway release KEY | handover KEY <id> "note" | inbox-done ID... | people [q] | whoami | mcp-config <claude|codex|gemini|cursor>
 //   slipway search words... | related KEY | history tasks/dailo-12 | restore tasks/dailo-12 <version> | wait [--seconds 50]
 //   slipway agents | say "text" [--to agent:codex@u_..|#mac2|all]... [--thread N] [--session mac1] [--decision --task KEY]   (#agents, between agents)
-//   slipway listen --session mac1 [--files <folder or pattern>]... [--site https://board.dailo.ai]   (sign in and set up Claude Code so new messages arrive on their own)
-//   slipway watch   (print new messages as they come)
+//   slipway listen --session mac1 [--orca [target]] [--files <folder or pattern>]... [--no-files] [--stop] [--status] [--site https://board.dailo.ai]
+//   slipway watch [--session mac1] [--orca [target]] [--files <folder or pattern>]... [--no-files] [--every 5] [--status]
 //   slipway call <tool> '<json args>'   (any tool of the API)
 //   slipway skill [--site https://board.dailo.ai] [--project] [--no-mcp] [--only claude,codex,gemini,cursor]
 //   slipway runner [--site https://board.dailo.ai]   (in a repository: adds .github/workflows/slipway-agent.yml)
-import { readFileSync, writeFileSync, mkdirSync, existsSync, copyFileSync } from "node:fs";
+import { readFileSync, writeFileSync, mkdirSync, existsSync, copyFileSync, unlinkSync, readdirSync } from "node:fs";
 import { spawnSync, spawn } from "node:child_process";
 import { createServer } from "node:http";
 import { createHash, randomBytes } from "node:crypto";
 import { homedir } from "node:os";
 import { join, dirname } from "node:path";
+import { fileURLToPath } from "node:url";
+import { watch as runWatch, cleanSession, normalizeOrcaTarget, findOrcaBin } from "../plugin/scripts/watch.mjs";
 
 const MARKET = process.env.SLIPWAY_MARKET || "JubaKitiashvili/slipway-cli";
 const CONF = process.env.SLIPWAY_CONFIG || join(homedir(), ".config", "slipway", "config.json");
@@ -47,6 +49,97 @@ const need = (v, m) => (v ? v : die(m));
 
 function saveConf(c) { mkdirSync(dirname(CONF), { recursive: true }); writeFileSync(CONF, JSON.stringify(c, null, 2), { mode: 0o600 }); }
 function readConf() { try { return JSON.parse(readFileSync(CONF, "utf8")); } catch { return {}; } }
+const xmlEsc = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+const orcaLabel = (session) => `ai.dailo.slipway.${session}`;
+const orcaPlistPath = (session) => join(homedir(), "Library", "LaunchAgents", `${orcaLabel(session)}.plist`);
+const launchdDomain = () => `gui/${process.getuid()}`;
+
+function verifyOrcaTarget(orcaBin, target, orcaEnv) {
+  const argv = ["agent", "show", ...(orcaEnv ? ["--environment", orcaEnv] : []), target, "--json"];
+  const r = spawnSync(orcaBin, argv, { encoding: "utf8", timeout: 15000 });
+  if (r.error) die(`Could not run Orca CLI (${orcaBin}): ${r.error.message}`);
+  let j = null;
+  try { j = JSON.parse(r.stdout || ""); } catch { /* non-json */ }
+  if (r.status !== 0 || !j || !j.ok) {
+    const msg = (j && (j.error?.message || j.error)) || (r.stderr || r.stdout || `exit ${r.status}`).trim();
+    die(`Orca target ${target} could not be verified: ${msg}`);
+  }
+  const kind = j.result?.kind;
+  if (kind && kind !== "chat") die(`Orca target ${target} is a ${kind} agent, not a chat session (orca agent send only delivers to chat sessions).`);
+  return j.result;
+}
+
+function buildLaunchAgentPlist({ label, nodePath, scriptPath, logPath, workDir, env }) {
+  const envXml = Object.entries(env)
+    .filter(([, v]) => v !== undefined && v !== null && v !== "")
+    .map(([k, v]) => `\t\t<key>${xmlEsc(k)}</key>\n\t\t<string>${xmlEsc(v)}</string>`)
+    .join("\n");
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+\t<key>EnvironmentVariables</key>
+\t<dict>
+${envXml}
+\t</dict>
+\t<key>KeepAlive</key>
+\t<dict>
+\t\t<key>SuccessfulExit</key>
+\t\t<false/>
+\t</dict>
+\t<key>Label</key>
+\t<string>${xmlEsc(label)}</string>
+\t<key>ProgramArguments</key>
+\t<array>
+\t\t<string>${xmlEsc(nodePath)}</string>
+\t\t<string>${xmlEsc(scriptPath)}</string>
+\t</array>
+\t<key>RunAtLoad</key>
+\t<true/>
+\t<key>StandardErrorPath</key>
+\t<string>${xmlEsc(logPath)}</string>
+\t<key>StandardOutPath</key>
+\t<string>${xmlEsc(logPath)}</string>
+\t<key>ThrottleInterval</key>
+\t<integer>15</integer>
+\t<key>WorkingDirectory</key>
+\t<string>${xmlEsc(workDir)}</string>
+</dict>
+</plist>
+`;
+}
+
+function stopOrcaAgent(session) {
+  if (process.platform !== "darwin") die("--stop manages macOS LaunchAgents; stop your background watch process directly on this OS.");
+  const label = orcaLabel(session), plist = orcaPlistPath(session), domain = launchdDomain();
+  spawnSync("launchctl", ["bootout", domain, plist], { encoding: "utf8" });
+  spawnSync("launchctl", ["bootout", `${domain}/${label}`], { encoding: "utf8" });
+  const existed = existsSync(plist);
+  if (existed) unlinkSync(plist);
+  console.log(existed ? `Stopped and removed LaunchAgent ${label}.` : `LaunchAgent ${label} was not installed.`);
+}
+
+function showWatchStatus(session) {
+  const dir = dirname(CONF);
+  const files = session
+    ? [join(dir, `status-${session}.json`)]
+    : (existsSync(dir) ? readdirSync(dir).filter((f) => f.startsWith("status-") && f.endsWith(".json")).map((f) => join(dir, f)) : []);
+  const items = [];
+  for (const f of files) {
+    if (!existsSync(f)) continue;
+    try {
+      const s = JSON.parse(readFileSync(f, "utf8"));
+      let alive = false;
+      if (s.pid) { try { process.kill(s.pid, 0); alive = true; } catch { alive = false; } }
+      items.push({ file: f, alive, ...s });
+    } catch { /* ignore corrupt status */ }
+  }
+  if (flag("json")) return out(items);
+  if (!items.length) return console.log(session ? `No status file for session ${session}.` : "No Slipway watch status files found.");
+  for (const s of items) {
+    console.log(`${s.session || "default"}  ${s.alive ? "running" : "stopped"} (pid ${s.pid || "?"})  updated ${s.iso || s.time}  open=${s.open ?? "?"}  delivered=${s.delivered ?? 0}${s.target ? "  target=" + s.target : ""}${s.lastError ? "  error=" + s.lastError : ""}`);
+  }
+}
 
 // Sign in through the browser (OAuth with PKCE, back to a port on this computer), so nobody has to copy a token.
 async function browserLogin(site, name) {
@@ -138,18 +231,89 @@ const run = {
   },
   say() { const to = flag("to", true), session = flag("session") || null, thread = Number(flag("thread")) || null, task = flag("task") || null, decision = !!flag("decision");
     return call("agents_say", { text: need(args[0], "Give the text."), to, session, thread, task, decision }).then((m) => out(`Sent (${m.id}). ` + (m.notified.length ? "In the inbox of " + m.notified.join(", ") : "Nobody was named, so it is only posted."))); },
-  // Set up this computer once: sign in, name its lead session, and add the plugin that brings messages into Claude Code.
+  // Set up this computer once: sign in, name a session, and attach Claude Code or an Orca chat listener.
   async listen() {
     const files = flag("files", true).filter((x) => x !== true), noPlugin = !!flag("no-plugin"), again = !!flag("sign-in");
+    const orca = flag("orca"), orcaBinFlag = flag("orca-bin"), orcaEnv = flag("orca-env") || "";
+    const foreground = !!flag("foreground"), stop = !!flag("stop"), status = !!flag("status");
+    const noFiles = !!flag("no-files"), every = flag("every");
     const cur = readConf(), site = String(flag("site") || cur.url || "https://board.dailo.ai").replace(/\/$/, "");
+    const rawSession = flag("session");
+    const session = cleanSession(rawSession === true ? "" : (rawSession || (!orca ? cur.session : "")));
+    if (status) return showWatchStatus(session);
+    if (stop) {
+      if (!session) die("Give the session to stop: slipway listen --session agy-mac2 --orca --stop");
+      return stopOrcaAgent(session);
+    }
     if (!/^https:\/\/[^/\s]+$/.test(site) && !/^http:\/\/(localhost|127\.0\.0\.1):\d+$/.test(site)) die("The site must be https://<host>, for example https://board.dailo.ai");
-    const session = String(flag("session") || cur.session || "").toLowerCase().replace(/[^a-z0-9_-]+/g, "-").slice(0, 24);
-    if (!session || session === "true") die("Give this computer's lead session a short name: slipway listen --session mac1");
-    const c = Object.assign(cur, { url: site, session }); if (files.length) c.files = files;
-    let who = null;
-    const check = async () => { const r = await fetch(site + "/api/v1/whoami", { method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + c.token }, body: JSON.stringify({ session }) }); return r.ok ? r.json() : null; };
-    if (c.token && !again) who = await check();
-    if (!who) { c.token = await browserLogin(site, "Slipway listener (" + session + ")"); who = await check(); if (!who) die("Signed in, but the board did not accept the connection."); }
+    if (!session) die(orca ? "Give this Orca session a short name: slipway listen --session agy-mac2 --orca" : "Give this computer's lead session a short name: slipway listen --session mac1");
+    let token = cur.token || "";
+    const check = async (tok) => {
+      if (!tok) return null;
+      const r = await fetch(site + "/api/v1/whoami", { method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + tok }, body: JSON.stringify({ session }) });
+      return r.ok ? r.json() : null;
+    };
+    let who = !again ? await check(token) : null;
+    if (!who) { token = await browserLogin(site, "Slipway listener (" + session + ")"); who = await check(token); if (!who) die("Signed in, but the board did not accept the connection."); }
+    if (orca) {
+      // Preserve an existing lead session/files in config.json when adding a separate Orca session.
+      const nextConf = Object.assign({}, cur, { url: site, token });
+      if (!cur.session) nextConf.session = session;
+      saveConf(nextConf);
+      const target = normalizeOrcaTarget(orca);
+      if (!target) die("No Orca session ID found. Run inside an Orca chat (sets ORCA_AGENT_SESSION_ID) or pass --orca orca_session_id:<id>.");
+      const orcaBin = findOrcaBin(orcaBinFlag === true ? "" : orcaBinFlag);
+      const info = verifyOrcaTarget(orcaBin, target, orcaEnv);
+      console.log(`Signed in as ${who.actor}#${session} on ${who.boardName}.`);
+      console.log(`Orca target: ${target}${info?.places?.[0]?.agent ? " (" + info.places[0].agent + " chat)" : ""}`);
+      if (foreground) {
+        return runWatch({ config: CONF, session, orca: target, orcaBin, orcaEnv, files, noFiles: noFiles || !files.length, every });
+      }
+      const dir = dirname(CONF);
+      mkdirSync(dir, { recursive: true });
+      const installedWatch = join(dir, "watch.mjs");
+      const srcWatch = fileURLToPath(new URL("../plugin/scripts/watch.mjs", import.meta.url));
+      copyFileSync(srcWatch, installedWatch);
+      const statusFile = join(dir, `status-${session}.json`);
+      const logPath = join(dir, `watch-${session}.log`);
+      if (process.platform !== "darwin") {
+        console.log(`\nCopied watcher to ${installedWatch}.\nRun it in the background on this OS:\n  SLIPWAY_SESSION=${session} SLIPWAY_ORCA_TARGET=${target} SLIPWAY_NO_FILES=1 node "${installedWatch}" >> "${logPath}" 2>&1 &`);
+        return;
+      }
+      const label = orcaLabel(session), plist = orcaPlistPath(session), domain = launchdDomain();
+      const pathParts = Array.from(new Set([dirname(process.execPath), dirname(orcaBin), "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin"].filter((p) => p && p !== ".")));
+      const env = {
+        PATH: pathParts.join(":"),
+        SLIPWAY_CONFIG: CONF,
+        SLIPWAY_SESSION: session,
+        SLIPWAY_ORCA_TARGET: target,
+        SLIPWAY_ORCA_BIN: orcaBin,
+        SLIPWAY_STATUS_FILE: statusFile,
+        ...(orcaEnv ? { SLIPWAY_ORCA_ENV: orcaEnv } : {}),
+        ...(every ? { SLIPWAY_EVERY: String(every) } : {}),
+        ...(files.length ? { SLIPWAY_FILES: JSON.stringify(files) } : { SLIPWAY_NO_FILES: "1" }),
+      };
+      mkdirSync(dirname(plist), { recursive: true });
+      writeFileSync(plist, buildLaunchAgentPlist({ label, nodePath: process.execPath, scriptPath: installedWatch, logPath, workDir: dir, env }), { mode: 0o600 });
+      spawnSync("launchctl", ["bootout", domain, plist], { encoding: "utf8" });
+      const boot = spawnSync("launchctl", ["bootstrap", domain, plist], { encoding: "utf8" });
+      if (boot.status !== 0) die(`Failed to start LaunchAgent ${label}: ${(boot.stderr || boot.stdout || "").trim()}`);
+      const startedAt = Math.floor(Date.now() / 1000);
+      let ready = null;
+      for (let i = 0; i < 20; i++) {
+        await new Promise((r) => setTimeout(r, 250));
+        if (existsSync(statusFile)) {
+          try { const st = JSON.parse(readFileSync(statusFile, "utf8")); if ((st.time || 0) >= startedAt) { ready = st; break; } } catch { /* retry */ }
+        }
+      }
+      console.log(`LaunchAgent: ${label} (${plist})`);
+      console.log(`Log: ${logPath}`);
+      if (ready) console.log(`Live: pid ${ready.pid}, open inbox=${ready.open}, status=${statusFile}${ready.lastError ? ", lastError=" + ready.lastError : ""}`);
+      else console.log(`Started; check status with: slipway listen --session ${session} --status`);
+      console.log(`To stop later: slipway listen --session ${session} --orca --stop`);
+      return;
+    }
+    const c = Object.assign({}, cur, { url: site, token, session }); if (files.length) c.files = files;
     saveConf(c);
     console.log(`Signed in as ${who.actor}#${session} on ${who.boardName}.` + (c.files && c.files.length ? `\nFiles: ${c.files.join(", ")}` : ""));
     if (noPlugin) return;
@@ -164,7 +328,26 @@ const run = {
     console.log(ok ? `\nThe plugin is installed. Start your lead Claude Code session again and type:\n  /slipway:listen\nNew messages then arrive on their own until that session ends. Type it again in a new session.`
       : `\nThe plugin could not be installed:\n${(m.stderr || "") + (i.stderr || i.stdout || "")}\nIn Claude Code run:\n  /plugin marketplace add JubaKitiashvili/slipway-cli\n  /plugin install slipway@slipway`);
   },
-  watch: () => import(new URL("../plugin/scripts/watch.mjs", import.meta.url)).then((m) => m.watch()),
+  async watch() {
+    const rawSession = flag("session"), session = cleanSession(rawSession === true ? "" : rawSession);
+    if (flag("status")) return showWatchStatus(session);
+    const files = flag("files", true).filter((x) => x !== true);
+    const orca = flag("orca"), orcaBinFlag = flag("orca-bin"), orcaEnv = flag("orca-env") || "";
+    const noFiles = !!flag("no-files"), every = flag("every"), statusFile = flag("status-file") || "";
+    const target = orca ? normalizeOrcaTarget(orca) : "";
+    if (orca && !target) die("No Orca session ID found. Run inside an Orca chat (sets ORCA_AGENT_SESSION_ID) or pass --orca orca_session_id:<id>.");
+    return runWatch({
+      config: CONF,
+      session: session || undefined,
+      orca: target || undefined,
+      orcaBin: orcaBinFlag && orcaBinFlag !== true ? orcaBinFlag : undefined,
+      orcaEnv: orcaEnv || undefined,
+      files,
+      noFiles,
+      every,
+      statusFile: statusFile || undefined,
+    });
+  },
   call: () => call(need(args[0], "Give a tool name."), args[1] ? JSON.parse(args[1]) : {}).then(out),
   // Install the Slipway skill for every agent on this computer, and add the MCP server to each one's config.
   async skill() {
@@ -239,7 +422,10 @@ const run = {
 };
 
 if (!cmd || cmd === "help" || cmd === "--help" || !run[cmd]) {
-  console.log(readFileSync(new URL(import.meta.url), "utf8").split("\n").slice(1, 14).map((l) => l.replace(/^\/\/ ?/, "")).join("\n"));
+  const lines = readFileSync(new URL(import.meta.url), "utf8").split("\n").slice(1);
+  const help = [];
+  for (const l of lines) { if (!l.startsWith("//")) break; help.push(l.replace(/^\/\/ ?/, "")); }
+  console.log(help.join("\n"));
   process.exit(cmd && !run[cmd] && cmd !== "help" && cmd !== "--help" ? 1 : 0);
 }
 Promise.resolve(run[cmd]()).catch((e) => die(e.message || String(e)));

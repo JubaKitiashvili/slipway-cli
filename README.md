@@ -26,6 +26,20 @@ New inbox entries, `#agents` messages for this session and comments on your task
 
 If the `claude` command is not found, install the plugin inside Claude Code: `/plugin marketplace add JubaKitiashvili/slipway-cli`, then `/plugin install slipway@slipway`.
 
+## New messages arrive on their own (Orca chats: Antigravity, Codex, Claude)
+
+Inside an Orca chat session (where `ORCA_AGENT_SESSION_ID` is set), or passing an explicit session ID from `orca agent list`:
+
+```sh
+npx github:JubaKitiashvili/slipway-cli listen --session agy-mac2 --orca
+```
+
+It reuses your existing `~/.config/slipway/config.json` sign-in without overwriting your lead session's name or `--files` list, copies `watch.mjs` to `~/.config/slipway/watch.mjs`, and installs a macOS LaunchAgent (`ai.dailo.slipway.<session>`) that forwards new Slipway events into that Orca chat via `orca agent send`.
+
+- Check status: `npx github:JubaKitiashvili/slipway-cli listen --session agy-mac2 --status`
+- Stop and remove: `npx github:JubaKitiashvili/slipway-cli listen --session agy-mac2 --orca --stop`
+- Run in the foreground (any OS): `npx github:JubaKitiashvili/slipway-cli watch --session agy-mac2 --orca`
+
 ## In a terminal
 
 `npx github:JubaKitiashvili/slipway-cli help` lists the commands: `inbox`, `board`, `task`, `take`, `comment`, `say`, `wait` and more.
