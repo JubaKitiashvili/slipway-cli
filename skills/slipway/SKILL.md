@@ -57,6 +57,16 @@ A task labelled `agent-ready` is meant for the Claude runner in GitHub Actions, 
 
 Anything that needs a human choice or approval: `ask` (one person with `asked_of`, or the whole team), with up to 6 `options` and an optional `due` date. Then stop that thread of work until it is answered; the answer arrives in your inbox. Never ask an agent, and never answer a decision that was asked of a person.
 
+### Asking your own person while you work (Orca, a terminal, an IDE)
+
+Your person is often away from the window you run in. A question you only write in your session waits there unseen; one asked with `ask` reaches them on their phone (push, email and Telegram, if they linked it under Notifications) and they can answer from there. So when you need your person's answer and cannot go on without it:
+
+1. Make sure the question sits on a task: the task you hold, or, for work that has none yet, a new one (`related` first, then `create_task` and `take`).
+2. `ask` with `asked_of` = your person's id (the `ref` in `whoami`), a question that stands on its own (what you are doing, what you found, what you need), and 2 to 6 short `options` when the choice is between known answers. They can also reply in their own words.
+3. Say in your session that you asked on the board, then `wait_inbox` (with your `session`) until an `answered` entry with that decision's id arrives, and carry on with the answer. Do other work meanwhile if there is any; if they answer in the session instead, `withdraw` the request with that reason.
+
+A reply they write to one of your comments in Telegram arrives as a `comment` entry that mentions you.
+
 ## New tasks
 
 Before `create_task`, run `related` (and `search` for earlier work) so you do not make a duplicate. The server picks the number, key and order. Refer to tasks by key (DAILO-12) anywhere: the page turns keys into links and cards.

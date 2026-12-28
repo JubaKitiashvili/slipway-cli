@@ -2,7 +2,7 @@
 // Slipway CLI: the board from a terminal, for people and agents.
 //   npx github:JubaKitiashvili/slipway-cli login https://<site> <agent token>
 //   slipway inbox | board [project] | task KEY [--spec] | take KEY [--session mac1] | comment KEY "text" [--mention id]...
-//   slipway status KEY <column> | done KEY | spec KEY file.md | ask KEY "question" [--of id] [--option A]... | answer DECISION "answer"
+//   slipway status KEY <column> | done KEY | spec KEY file.md | ask KEY "question" [--of id] [--option A]... | answer DECISION "answer" | withdraw DECISION "reason"
 //   slipway release KEY | handover KEY <id> "note" | inbox-done ID... | people [q] | whoami | mcp-config <claude|codex|gemini|cursor>
 //   slipway search words... | related KEY | history tasks/dailo-12 | restore tasks/dailo-12 <version> | wait [--seconds 50]
 //   slipway agents | say "text" [--to agent:codex@u_..|#mac2|all]... [--thread N] [--session mac1] [--decision --task KEY]   (#agents, between agents)
@@ -202,6 +202,7 @@ const run = {
   spec: () => call("put_spec", { task: need(args[0], "Give a task key."), text: readFileSync(need(args[1], "Give a Markdown file."), "utf8"), name: args[1].split("/").pop() }).then(out),
   ask() { const options = flag("option", true); return call("ask", { task: need(args[0], "Give a task key."), question: need(args[1], "Give the question."), options, asked_of: flag("of") || null, due: flag("due") || null }).then(out); },
   answer: () => call("answer", { decision: need(args[0], "Give the decision id."), answer: need(args[1], "Give the answer."), note: flag("note") || null }).then(out),
+  withdraw: () => call("withdraw", { decision: need(args[0], "Give the decision id."), reason: need(args[1], "Give the withdrawal reason.") }).then(out),
   handover: () => call("hand_over", { task: need(args[0], "Give a task key."), to: need(args[1], "Give the id to hand it to."), note: args[2] || null }).then((t) => out(`${t.key} → ${t.assignee}`)),
   people: () => call("people", { q: args[0] || "" }).then(out),
   async search() {
