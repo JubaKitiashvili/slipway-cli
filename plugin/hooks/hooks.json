@@ -1,0 +1,11 @@
+{
+  "description": "A question left in the terminal goes to your person in Slipway (phone, Telegram) when nobody answers it here; typing here withdraws it.",
+  "hooks": {
+    "Stop": [
+      { "hooks": [ { "type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/ask.mjs\" stop", "asyncRewake": true, "timeout": 43200 } ] }
+    ],
+    "UserPromptSubmit": [
+      { "hooks": [ { "type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/ask.mjs\" prompt", "timeout": 20 } ] }
+    ]
+  }
+}

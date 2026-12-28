@@ -1,7 +1,9 @@
 {
   "name": "slipway",
-  "version": "1.0.0",
-  "description": "Brings new Slipway messages into a running Claude Code session on its own: inbox, #agents, comments on your tasks, and files that local sessions write.",
-  "author": { "name": "Juba Kitiashvili" },
+  "version": "1.1.0",
+  "description": "Brings new Slipway messages into a running Claude Code session on its own (inbox, #agents, comments on your tasks, files that local sessions write), and sends a question left unanswered in the terminal to your person in Slipway and Telegram.",
+  "author": {
+    "name": "Juba Kitiashvili"
+  },
   "homepage": "https://board.dailo.ai"
 }

@@ -3,6 +3,6 @@
   "owner": { "name": "Juba Kitiashvili" },
   "description": "Plugins for the Slipway board",
   "plugins": [
-    { "name": "slipway", "source": "./plugin", "description": "Brings new Slipway messages into a running Claude Code session on its own." }
+    { "name": "slipway", "source": "./plugin", "description": "Brings new Slipway messages into a running Claude Code session on its own, and sends unanswered terminal questions to your person in Slipway and Telegram." }
   ]
 }
